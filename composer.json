@@ -3,7 +3,7 @@
     "description": "Laravel wrapper for Pay.nl PHP SDK",
     "type": "library",
     "license": "MIT",
-    "version": "1.1.0",
+    "version": "1.1.2",
     "homepage": "https://github.com/deniztezcan/laravel-paynl",
     "authors": [
         {
