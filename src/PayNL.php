@@ -1,70 +1,245 @@
+
 <?php
 
 namespace DenizTezcan\LaravelPayNL;
 
-use Paynl\Config;
-use Paynl\Error\Error;
-use Paynl\Paymentmethods;
-use Paynl\Result\Transaction\Status;
-use Paynl\Transaction;
+use InvalidArgumentException;
+use PayNL\Sdk\Config\Config;
+use PayNL\Sdk\Model\Customer;
+use PayNL\Sdk\Model\Stats;
+use PayNL\Sdk\Model\Pay\PayOrder;
+use PayNL\Sdk\Model\Request\OrderCreateRequest;
+use PayNL\Sdk\Model\Request\OrderStatusRequest;
+use PayNL\Sdk\Model\Request\ServiceGetConfigRequest;
 
 class PayNL
 {
-    private $testMode = 0;
+    private Config $config;
+
+    private string $serviceId;
+
+    private bool $testMode;
 
     public function __construct()
     {
-        Config::setTokenCode(config('paynl.tokenCode'));
-        Config::setApiToken(config('paynl.apiToken'));
-        Config::setServiceId(config('paynl.serviceId'));
-        $this->testMode = config('paynl.testMode');
+        $this->config = (new Config())
+            ->setUsername((string) config('paynl.tokenCode'))
+            ->setPassword((string) config('paynl.apiToken'))
+            ->setCaching(false);
+
+        $this->serviceId = (string) config('paynl.serviceId');
+
+        $this->testMode = filter_var(
+            config('paynl.testMode', false),
+            FILTER_VALIDATE_BOOLEAN
+        );
     }
 
     public function setServiceId(string $serviceId): void
     {
-        Config::setServiceId($serviceId);
+        $this->serviceId = $serviceId;
     }
 
     public function getPaymentMethods(): array
     {
-        return Paymentmethods::getList();
+        $response = (new ServiceGetConfigRequest($this->serviceId))
+            ->setConfig($this->config)
+            ->start();
+
+        $paymentMethods = [];
+
+        foreach ($response->getPaymentMethods() as $method) {
+            $paymentMethods[$method->getId()] = [
+                'id' => $method->getId(),
+                'name' => $method->getName(),
+                'visibleName' => $method->getName(),
+                'description' => $method->getDescription(),
+                'image' => $method->getImage(),
+                'min_amount' => $method->getMinAmount(),
+                'max_amount' => $method->getMaxAmount(),
+                'options' => $method->hasOptions()
+                    ? $method->getOptions()
+                    : [],
+            ];
+        }
+
+        return $paymentMethods;
     }
 
-    public function minimumTransaction(float $amount, string $returnUrl): array|string
-    {
-        $options = [
-            'amount'	   => $amount,
-            'returnUrl'	=> $returnUrl,
-        ];
-
-        return $this->startTransaction($options);
+    public function minimumTransaction(
+        float $amount,
+        string $returnUrl
+    ): array|string {
+        return $this->startTransaction([
+            'amount' => $amount,
+            'returnUrl' => $returnUrl,
+        ]);
     }
 
-    public function transaction(float $amount, string $returnUrl, array $options): array|string
-    {
+    public function transaction(
+        float $amount,
+        string $returnUrl,
+        array $options
+    ): array|string {
         $options['amount'] = $amount;
         $options['returnUrl'] = $returnUrl;
 
         return $this->startTransaction($options);
     }
 
-    private function startTransaction(array $options): array|string
+    private function startTransaction(array $options): array
     {
-        try {
-            $options['testmode'] = $this->testMode;
-            $transaction = Transaction::start($options);
+        $config = clone $this->config;
 
-            return [
-                'transactionId' => $transaction->getTransactionId(),
-                'redirectUrl' 	 => $transaction->getRedirectUrl(),
-            ];
-        } catch (Error $e) {
-            echo 'Fout: '.$e->getMessage();
+        $config->setCore(
+            config('paynl.core', Config::TGU1)
+        );
+
+        $request = new OrderCreateRequest();
+
+        $request->setConfig($config);
+        $request->setServiceId($this->serviceId);
+        $request->setAmount((float) $options['amount']);
+        $request->setReturnUrl($options['returnUrl']);
+        $request->setTestMode($this->testMode);
+
+        $this->applyOptions($request, $options);
+
+        $transaction = $request->start();
+
+        return [
+            'transactionId' => $transaction->getOrderId(),
+            'redirectUrl' => $transaction->getPaymentUrl(),
+        ];
+    }
+
+    private function applyOptions(
+        OrderCreateRequest $request,
+        array $options
+    ): void {
+        $supported = [
+            'amount',
+            'returnUrl',
+            'testmode',
+            'currency',
+            'description',
+            'reference',
+            'orderNumber',
+            'exchangeUrl',
+            'paymentMethod',
+            'bank',
+            'expireDate',
+            'extra1',
+            'extra2',
+            'extra3',
+            'object',
+            'tool',
+            'info',
+            'ipaddress',
+            'language',
+            'customer',
+            'order',
+        ];
+
+        $unsupported = array_diff(
+            array_keys($options),
+            $supported
+        );
+
+        if (!empty($unsupported)) {
+            throw new InvalidArgumentException(
+                'Unsupported PAY.nl transaction options: '
+                . implode(', ', $unsupported)
+            );
+        }
+
+        if (isset($options['currency'])) {
+            $request->setCurrency($options['currency']);
+        }
+
+        if (isset($options['description'])) {
+            $request->setDescription($options['description']);
+        }
+
+        $reference = $options['reference']
+            ?? $options['orderNumber']
+            ?? null;
+
+        if ($reference !== null && $reference !== '') {
+            $request->setReference((string) $reference);
+        }
+
+        if (isset($options['exchangeUrl'])) {
+            $request->setExchangeUrl($options['exchangeUrl']);
+        }
+
+        if (!empty($options['paymentMethod'])) {
+            $request->setPaymentMethodId(
+                (int) $options['paymentMethod']
+            );
+        }
+
+        if (!empty($options['bank'])) {
+            $request->setIssuerId($options['bank']);
+        }
+
+        if (!empty($options['expireDate'])) {
+            $expireDate = $options['expireDate'];
+
+            if (!$expireDate instanceof \DateTimeInterface) {
+                $expireDate = new \DateTimeImmutable($expireDate);
+            }
+
+            $request->setExpire(
+                $expireDate->format(DATE_ATOM)
+            );
+        }
+
+        $stats = new Stats();
+
+        $statsSetters = [
+            'extra1' => 'setExtra1',
+            'extra2' => 'setExtra2',
+            'extra3' => 'setExtra3',
+            'object' => 'setObject',
+            'tool' => 'setTool',
+            'info' => 'setInfo',
+        ];
+
+        foreach ($statsSetters as $key => $setter) {
+            if (isset($options[$key])) {
+                $stats->$setter((string) $options[$key]);
+            }
+        }
+
+        $request->setStats($stats);
+
+        if (isset($options['customer'])
+            || isset($options['ipaddress'])
+            || isset($options['language'])) {
+
+            $customer = $options['customer'] ?? new Customer();
+
+            if (isset($options['ipaddress'])) {
+                $customer->setIpAddress($options['ipaddress']);
+            }
+
+            if (isset($options['language'])) {
+                $customer->setLanguage($options['language']);
+            }
+
+            $request->setCustomer($customer);
+        }
+
+        if (isset($options['order'])) {
+            $request->setOrder($options['order']);
         }
     }
 
-    public function getStatus($transactionId): Status
+    public function getStatus($transactionId): PayOrder
     {
-        return Transaction::status($transactionId);
+        return (new OrderStatusRequest((string) $transactionId))
+            ->setConfig($this->config)
+            ->start();
     }
 }
