@@ -3,9 +3,11 @@
 
 namespace DenizTezcan\LaravelPayNL;
 
+use DenizTezcan\LaravelPayNL\Entities\TransactionStatus;
 use InvalidArgumentException;
 use PayNL\Sdk\Config\Config;
 use PayNL\Sdk\Model\Customer;
+use PayNL\Sdk\Model\Order;
 use PayNL\Sdk\Model\Stats;
 use PayNL\Sdk\Model\Pay\PayOrder;
 use PayNL\Sdk\Model\Request\OrderCreateRequest;
@@ -139,6 +141,8 @@ class PayNL
             'language',
             'customer',
             'order',
+            'invoiceDate',
+            'enduser',
         ];
 
         $unsupported = array_diff(
@@ -214,11 +218,29 @@ class PayNL
 
         $request->setStats($stats);
 
-        if (isset($options['customer'])
-            || isset($options['ipaddress'])
-            || isset($options['language'])) {
-
+        if (
+            isset($options['customer']) ||
+            isset($options['enduser']) ||
+            isset($options['ipaddress']) ||
+            isset($options['language'])
+        ) {
             $customer = $options['customer'] ?? new Customer();
+
+            $enduser = $options['enduser'] ?? [];
+
+            $mapping = [
+                'initials' => 'setFirstName',
+                'firstName' => 'setFirstName',
+                'lastName' => 'setLastName',
+                'phoneNumber' => 'setPhone',
+                'emailAddress' => 'setEmail',
+            ];
+
+            foreach ($mapping as $key => $setter) {
+                if (!empty($enduser[$key])) {
+                    $customer->$setter((string) $enduser[$key]);
+                }
+            }
 
             if (isset($options['ipaddress'])) {
                 $customer->setIpAddress($options['ipaddress']);
@@ -231,15 +253,31 @@ class PayNL
             $request->setCustomer($customer);
         }
 
-        if (isset($options['order'])) {
-            $request->setOrder($options['order']);
+        if (isset($options['order']) || isset($options['invoiceDate'])) {
+            $order = $options['order'] ?? new Order();
+
+            if (isset($options['invoiceDate'])) {
+                $invoiceDate = $options['invoiceDate'];
+
+                if (!$invoiceDate instanceof \DateTimeInterface) {
+                    $invoiceDate = new \DateTimeImmutable($invoiceDate);
+                }
+
+                $order->setInvoiceDate(
+                    $invoiceDate->format('Y-m-d')
+                );
+            }
+
+            $request->setOrder($order);
         }
     }
 
-    public function getStatus($transactionId): PayOrder
+    public function getStatus($transactionId): TransactionStatus
     {
-        return (new OrderStatusRequest((string) $transactionId))
+        $order = (new OrderStatusRequest((string) $transactionId))
             ->setConfig($this->config)
             ->start();
+
+        return new TransactionStatus($order);
     }
 }
