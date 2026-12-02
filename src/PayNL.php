@@ -1,4 +1,3 @@
-
 <?php
 
 namespace DenizTezcan\LaravelPayNL;
@@ -51,17 +50,44 @@ class PayNL
         $paymentMethods = [];
 
         foreach ($response->getPaymentMethods() as $method) {
+            $image = $method->getImage();
+
+            $brandId = pathinfo(
+                parse_url($image ?? '', PHP_URL_PATH) ?: '',
+                PATHINFO_FILENAME
+            );
+
+            $options = $method->hasOptions()
+                ? $method->getOptions()
+                : [];
+
+            $banks = [];
+
+            foreach ($options as $option) {
+                $banks[] = [
+                    'id' => $option['id'],
+                    'name' => $option['name'],
+                    'visibleName' => $option['name'],
+                    'image' => $option['image'] ?? '',
+                ];
+            }
+
             $paymentMethods[$method->getId()] = [
                 'id' => $method->getId(),
                 'name' => $method->getName(),
                 'visibleName' => $method->getName(),
                 'description' => $method->getDescription(),
-                'image' => $method->getImage(),
+                'image' => $image,
                 'min_amount' => $method->getMinAmount(),
                 'max_amount' => $method->getMaxAmount(),
-                'options' => $method->hasOptions()
-                    ? $method->getOptions()
-                    : [],
+                'brand' => [
+                    'id' => $brandId,
+                    'name' => $method->getName(),
+                    'image' => $image,
+                ],
+                'banks' => $banks,
+                'options' => $options,
+                'countries' => $method->getTargetCountries(),
             ];
         }
 
